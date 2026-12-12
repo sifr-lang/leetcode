@@ -1,0 +1,63 @@
+package main
+
+import (
+	"strconv"
+	"strings"
+)
+
+type ListNode struct {
+	Val  int
+	Next *ListNode
+}
+
+func makeList(values []int) *ListNode {
+	var head *ListNode
+	for i := len(values) - 1; i >= 0; i-- {
+		head = &ListNode{values[i], head}
+	}
+	return head
+}
+
+func listText(node *ListNode) string {
+	if node == nil {
+		return "None"
+	}
+	var b strings.Builder
+	for ; node != nil; node = node.Next {
+		if b.Len() > 0 {
+			b.WriteString("->")
+		}
+		b.WriteString(strconv.Itoa(node.Val))
+	}
+	return b.String()
+}
+
+type TreeNode struct {
+	Val         int
+	Left, Right *TreeNode
+}
+
+func balanced(values []int) *TreeNode {
+	if len(values) == 0 {
+		return nil
+	}
+	mid := (len(values) - 1) / 2
+	return &TreeNode{values[mid], balanced(values[:mid]), balanced(values[mid+1:])}
+}
+
+func findNode(node *TreeNode, value int) *TreeNode {
+	if node == nil || node.Val == value {
+		return node
+	}
+	if left := findNode(node.Left, value); left != nil {
+		return left
+	}
+	return findNode(node.Right, value)
+}
+
+func treeText(node *TreeNode) string {
+	if node == nil {
+		return "None"
+	}
+	return strconv.Itoa(node.Val) + "(" + treeText(node.Left) + "," + treeText(node.Right) + ")"
+}

@@ -3,10 +3,10 @@ from __future__ import annotations
 
 def report_script() -> str:
     return r"""
-    const IMPL_LABELS = {python: 'Python', sifr: 'Sifr', nodejs: 'Node.js', node: 'Node.js', bun: 'Bun', rust: 'Rust'};
-    const IMPL_SHORT_LABELS = {python: 'Py', sifr: 'Sf', nodejs: 'No', node: 'No', bun: 'Bu', rust: 'Rs'};
-    const IMPL_COLORS = {python: '#3776ab', sifr: '#a21caf', nodejs: '#3c873a', node: '#3c873a', bun: '#f4bf75', rust: '#f97316'};
-    const IMPL_ORDER = {python: 0, nodejs: 1, node: 1, sifr: 2, rust: 3, bun: 4};
+    const IMPL_LABELS = {python: 'Python', sifr: 'Sifr', nodejs: 'Node.js', node: 'Node.js', bun: 'Bun', rust: 'Rust', go: 'Go'};
+    const IMPL_SHORT_LABELS = {python: 'Py', sifr: 'Sf', nodejs: 'No', node: 'No', bun: 'Bu', rust: 'Rs', go: 'Go'};
+    const IMPL_COLORS = {python: '#3776ab', sifr: '#a21caf', nodejs: '#3c873a', node: '#3c873a', bun: '#f4bf75', rust: '#f97316', go: '#0087a5'};
+    const IMPL_ORDER = {python: 0, nodejs: 1, node: 1, sifr: 2, rust: 3, go: 4, bun: 5};
     const benchmarkData = JSON.parse(document.getElementById('benchmark-data').textContent);
     const rows = benchmarkData.rows || [];
     const search = document.getElementById('problem-search');
@@ -51,8 +51,8 @@ def report_script() -> str:
       select.value = allImpls.includes(preferred) ? preferred : (allImpls[0] || '');
     }
 
-    populateSelect(candidateSelect, 'sifr');
-    populateSelect(baselineSelect, 'python');
+    populateSelect(candidateSelect, benchmarkData.candidate);
+    populateSelect(baselineSelect, benchmarkData.baseline);
 
     function normalizeSelection(changedSelect) {
       if (candidateSelect.value !== baselineSelect.value || allImpls.length < 2) return;
@@ -210,12 +210,13 @@ def report_script() -> str:
       const memoryDeltas = [];
       const problems = new Set();
       const categoriesSeen = new Set();
+      const nativePair = (candidate === 'go' && baseline === 'rust') || (candidate === 'rust' && baseline === 'go');
       let stable = 0;
       let total = 0;
       for (const [category, problemMap] of categories.entries()) {
         for (const [problem, sizes] of problemMap.entries()) {
           for (const impls of sizes.values()) {
-            if (!comparable(impls)) continue;
+            if (!nativePair && !comparable(impls)) continue;
             const speedup = runtimeComparison(impls, candidate, baseline);
             if (speedup === null) continue;
             speedups.push(speedup);
@@ -378,7 +379,7 @@ def report_script() -> str:
       const {candidate, baseline} = selectedPair();
       const stats = reportStats(candidate, baseline);
       document.getElementById('hero-title').textContent = `Runtime: ${formatRuntimeAdvantage(stats.medianSpeedup, candidate)} · Memory: ${formatMemoryAdvantage(stats.medianMemoryDelta, candidate)}`;
-      document.getElementById('hero-copy').textContent = `Hyperfine results for selected implementations. The active comparison is ${implLabel(candidate)} versus ${implLabel(baseline)}; per-problem bars, per-size tables, and diagnostics still show every measured implementation.`;
+      document.getElementById('hero-copy').textContent = `Comparing ${implLabel(candidate)} with ${implLabel(baseline)}. Each input size contributes one comparison of mean process runtimes.`;
       document.querySelector('.stats .stat:first-child strong').textContent = stats.problems;
       document.querySelector('.stats .stat:nth-child(2) strong').textContent = stats.categories;
       updateRuntimeElement(document.getElementById('stat-median-runtime'), stats.medianSpeedup, candidate, baseline);

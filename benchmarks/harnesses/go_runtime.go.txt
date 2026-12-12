@@ -1,0 +1,111 @@
+package main
+
+import (
+	"fmt"
+	"math"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+func integer(s string) int { return must(strconv.Atoi(s)) }
+
+func decimal(s string) float64 { return must(strconv.ParseFloat(s, 64)) }
+
+func asInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+func milli(x float64) int {
+	if x*1000 >= math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int(x * 1000)
+}
+
+func floatText(v float64) string {
+	if a := math.Abs(v); a >= 1e16 || (a > 0 && a < 1e-4) {
+		return strconv.FormatFloat(v, 'e', -1, 64)
+	}
+	if math.Trunc(v) == v {
+		return strconv.FormatFloat(v, 'f', 1, 64)
+	}
+	return strconv.FormatFloat(v, 'f', -1, 64)
+}
+
+func benchMap[T, U any](xs []T, f func(T) U) []U {
+	out := make([]U, len(xs))
+	for i, v := range xs {
+		out[i] = f(v)
+	}
+	return out
+}
+
+func copyRows[T any](xs [][]T) [][]T {
+	return benchMap(xs, slices.Clone[[]T])
+}
+
+func readRows[T any](words []string, rows, cols int, parse func([]string) []T) [][]T {
+	result := make([][]T, rows)
+	for i := range result {
+		n := cols
+		if n < 0 {
+			n = integer(words[0])
+			words = words[1:]
+		}
+		result[i] = parse(words[:n])
+		words = words[n:]
+	}
+	return result
+}
+
+func intSlice(xs []string) []int { return benchMap(xs, integer) }
+
+func byteSlice(xs []string) []byte { return benchMap(xs, func(s string) byte { return s[0] }) }
+
+func stringSlice(xs []string) []string { return slices.Clone(xs) }
+
+func bracket(parts []string) string { return "[" + strings.Join(parts, ", ") + "]" }
+
+func intText(xs []int) string { return bracket(benchMap(xs, strconv.Itoa)) }
+
+func stringText(xs []string) string { return bracket(benchMap(xs, strconv.Quote)) }
+
+func byteText(xs []byte) string {
+	return stringText(benchMap(xs, func(c byte) string { return string(c) }))
+}
+
+func boolStats(xs []bool) (int, int) {
+	count, sum := 0, 0
+	for i, v := range xs {
+		if v {
+			count++
+			sum += i + 1
+		}
+	}
+	return count, sum
+}
+
+func require(actual, expected string) {
+	if strings.TrimSpace(actual) != strings.TrimSpace(expected) {
+		panic(fmt.Sprintf("got %q, expected %q", actual, expected))
+	}
+}
+
+func main() {
+	fixture := string(must(os.ReadFile(os.Args[1])))
+	expected := string(must(os.ReadFile(os.Args[2])))
+	loops := integer(os.Args[3])
+	fmt.Println("OK", benchmark(fixture, expected, loops))
+}
