@@ -16,6 +16,8 @@ def render_rust_runner(source_rs: Path, function: str, runner: dict[str, Any]) -
         receiver = "Solution::" if is_solution_method(source, rust_function) else ""
         param_types = solution_param_types(source, rust_function)
         body = function_body(receiver, rust_function, param_types, runner)
+    if call.get("python_adapter") == "random_list_spec":
+        body += "\n" + RANDOM_LIST_SUPPORT
     return "\n\n".join([prelude(source), source.strip(), body]).rstrip() + "\n"
 
 
@@ -61,6 +63,8 @@ impl ListNode {
 }
 """.strip()
         )
+    elif not re.search(r"impl\s+ListNode\s*\{[^}]*fn\s+new\(", source):
+        parts.append("impl ListNode { fn new(val: i32) -> Self { Self { val, next: None } } }")
     if "struct TreeNode" not in source:
         parts.append(
             """
@@ -174,6 +178,16 @@ def single_body(receiver: str, function: str, param_types: list[str], runner: di
     format_fn = rust_format_function(expected)
     call = render_solution_call(receiver, function, runner["call"]["args"], runner["input"]["bindings"], param_types, "call")
     loop_call = render_solution_call(receiver, function, runner["call"]["args"], runner["input"]["bindings"], param_types, "loop_call")
+    adapter = runner["call"].get("python_adapter")
+    for rendered in (call, loop_call):
+        if adapter == "random_list_spec":
+            rendered.expr = f"copy_random_pairs(&spec, {receiver}{function})"
+        elif adapter == "lca_by_value":
+            rendered.expr = f"{receiver}{function}(root.clone(), find_node(&root, p as i32), find_node(&root, q as i32))"
+        elif adapter == "mutating_list_node_return_arg":
+            # The solution reorders the list in place and returns ().
+            rendered.statements = ""
+            rendered.expr = f"{{ let mut list = head; {receiver}{function}(&mut list); list }}"
     result_expr = coerce_result_expr(call.expr, expected["type"])
     loop_result_expr = coerce_result_expr(loop_call.expr, expected["type"])
     fresh = fresh_input_each_call(runner)
@@ -480,6 +494,8 @@ def parse_binding(binding: dict[str, Any], *, mutable: bool = False) -> list[str
         return [f"{let_kw} {name}: i64 = parse_i64(tokens[{int(binding['index'])}]);"]
     if typ == "float" and binding.get("source") == "token":
         return [f"{let_kw} {name}: f64 = tokens[{int(binding['index'])}].parse::<f64>().unwrap();"]
+    if typ == "str" and binding.get("source") == "line":
+        return [f"{let_kw} {name} = fixture_text.lines().nth({int(binding['line_index'])}).unwrap().to_owned();"]
     if typ == "str" and binding.get("source") == "token":
         return [f"{let_kw} {name}: String = tokens[{int(binding['index'])}].to_string();"]
     if typ in ("list[int]", "list[int64]", "list[str]", "list[float]") and binding.get("source") == "tokens":
@@ -618,6 +634,8 @@ def rust_format_function(expected: dict[str, Any]) -> str:
         return "format_expected_list_int_sorted"
     if expected.get("sort_result") and expected["type"] in ("list_str", "list_list_str"):
         return f"format_expected_{expected['type']}_sorted"
+    if expected.get("sort_inner_lists") and expected["type"] == "list_list_int":
+        return "format_sorted_rows_and_outer" if expected.get("sort_result") else "format_sorted_rows"
     return f"format_expected_{expected['type']}"
 
 
@@ -635,11 +653,12 @@ def object_ops_body(source: str, class_name: str, call: dict[str, Any]) -> str:
         args, arg_lines = object_arg_values("parts", spec.get("args", []), f"arg_{method}")
         arg_lines = indent(arg_lines, 16)
         result_type = spec.get("result", "int")
+        skip_none = "if result.is_none() { continue; }" if result_type == "tree_node_int" else ""
         if result_type == "none":
             methods.append(f'            "{method}" => {{\n{arg_lines}\n                obj.{rust_method}({", ".join(args)});\n            }}')
         else:
             methods.append(
-                f'            "{method}" => {{\n{arg_lines}\n                let result = obj.{rust_method}({", ".join(args)});\n                query_index += 1;\n                result_count += 1;\n                checksum_value += query_index * object_checksum_{result_type}(&result);\n            }}'
+                f'            "{method}" => {{\n{arg_lines}\n                let result = obj.{rust_method}({", ".join(args)});\n                {skip_none}\n                query_index += 1;\n                result_count += 1;\n                checksum_value += query_index * object_checksum_{result_type}(&result);\n            }}'
             )
     return f"""
 fn run_benchmark(fixture_path: &str, expected_path: &str, loops: usize) {{
@@ -721,9 +740,15 @@ def object_arg_values(parts_name: str, specs: list[dict[str, Any] | str], prefix
         elif arg_type == "point[int]":
             lines.append(f"let {name}: Vec<i32> = vec![parse_i32({parts_name}[{cursor}]), parse_i32({parts_name}[{cursor + 1}])];")
             cursor += 2
-        elif arg_type == "list[int]":
+        elif arg_type == "list[str]":
+            lines.append(f"let {name}_count = parse_usize({parts_name}[{cursor}]);")
+            lines.append(f"let {name} = {parts_name}[{cursor+1}..{cursor+1} + {name}_count].iter().map(|s| s.to_string()).collect();")
+            cursor += 1
+        elif arg_type in ("list[int]", "balanced_tree[int]"):
             lines.append(f"let {name}_count: usize = parse_usize({parts_name}[{cursor}]);")
             lines.append(f"let {name}: Vec<i32> = {parts_name}[{cursor + 1}..{cursor + 1} + {name}_count].iter().map(|v| parse_i32(v)).collect();")
+            if arg_type == "balanced_tree[int]":
+                lines.append(f"let {name} = build_balanced_tree(&{name}, 0, {name}.len() as isize - 1);")
             cursor = cursor + 1
         elif arg_type == "matrix[int]":
             lines.append(f"let {name}: Vec<Vec<i32>> = parse_object_matrix_int(&{parts_name}, {cursor});")
@@ -786,6 +811,51 @@ fn build_balanced_tree(
         left: build_balanced_tree(values, left, mid - 1),
         right: build_balanced_tree(values, mid + 1, right),
     })))
+}
+
+type BenchTree = Option<std::rc::Rc<std::cell::RefCell<TreeNode>>>;
+
+fn find_node(root: &BenchTree, value: i32) -> BenchTree {
+    let node = root.as_ref()?.borrow();
+    if node.val == value { return root.clone(); }
+    find_node(&node.left, value).or_else(|| find_node(&node.right, value))
+}
+
+fn format_sorted_rows(value: &[Vec<i32>]) -> String {
+    let mut rows = value.to_vec();
+    for row in &mut rows { row.sort_unstable(); }
+    format!("{rows:?}")
+}
+
+fn format_sorted_rows_and_outer(value: &[Vec<i32>]) -> String {
+    let mut rows = value.to_vec();
+    for row in &mut rows { row.sort_unstable(); }
+    rows.sort_unstable();
+    format!("{rows:?}")
+}
+
+fn format_expected_list_tree_node_int(value: &[BenchTree]) -> String {
+    let mut trees: Vec<_> = value.iter().map(tree_node_to_text).collect();
+    trees.sort_unstable();
+    py_list_str(&trees)
+}
+fn checksum_list_tree_node_int(value: &[BenchTree]) -> i64 {
+    format_expected_list_tree_node_int(value).len() as i64
+}
+fn object_checksum_tree_node_int(value: &BenchTree) -> i64 {
+    tree_node_to_text(value).len() as i64
+}
+fn bool_indices(values: &[bool]) -> (i64, i64) {
+    values.iter().enumerate().filter(|(_, v)| **v)
+        .fold((0, 0), |(count, sum), (i, _)| (count + 1, sum + i as i64 + 1))
+}
+fn format_expected_list_bool_index_checksum(values: &[bool]) -> String {
+    let (count, sum) = bool_indices(values);
+    format!("{count} {sum}")
+}
+fn checksum_list_bool_index_checksum(values: &[bool]) -> i64 {
+    let (count, sum) = bool_indices(values);
+    count + sum
 }
 
 fn format_expected_int(value: &i64) -> String { format!("{}\n", value) }
@@ -958,3 +1028,34 @@ fn main() {
     run_benchmark(&args[1], &args[2], parse_usize(&args[3]));
 }
 """.strip()
+
+
+RANDOM_LIST_SUPPORT = r"""
+type RandomNode = std::rc::Rc<std::cell::RefCell<Node>>;
+
+fn copy_random_pairs(spec: &[Vec<i32>], copy: fn(Option<RandomNode>) -> Option<RandomNode>) -> Vec<Vec<i32>> {
+    let nodes: Vec<_> = spec.iter().map(|row| RandomNode::new(RefCell::new(Node::new(row[0])))).collect();
+    for (i, node) in nodes.iter().enumerate() {
+        node.borrow_mut().next = nodes.get(i + 1).cloned();
+        node.borrow_mut().random = nodes.get(spec[i][1] as usize).cloned();
+    }
+    let mut current = copy(nodes.first().cloned());
+    let mut indices = std::collections::HashMap::new();
+    let mut copies = Vec::new();
+    while let Some(node) = current {
+        indices.insert(Rc::as_ptr(&node), copies.len() as i32);
+        current = node.borrow().next.clone();
+        copies.push(node);
+    }
+    let result = copies.iter().map(|node| {
+        let node = node.borrow();
+        vec![node.val, node.random.as_ref().map_or(-1, |r| indices[&Rc::as_ptr(r)])]
+    }).collect();
+    // Break cycles so repeated trials can reclaim both lists.
+    for node in nodes.iter().chain(copies.iter()) {
+        node.borrow_mut().random = None;
+        node.borrow_mut().next = None;
+    }
+    result
+}
+"""

@@ -27,7 +27,7 @@ impl WordDictionary {
         for (i, c) in word.chars().enumerate() {
             if c == '.' {
                 let res = dict.children.iter().any(|opt| {
-                    if let Some(ref next_dict) = opt {
+                    if let Some(next_dict) = opt {
                         next_dict.search_ref(&word[i + 1..])
                     } else {
                         false

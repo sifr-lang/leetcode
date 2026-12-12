@@ -177,7 +177,10 @@ def report_stats(
                 baseline = impls.get(baseline_impl)
                 candidate = impls.get(candidate_impl)
                 if baseline and candidate and candidate["mean_ms"] > 0:
-                    if not include_in_apples_to_apples_summary(impls):
+                    if baseline["operations"] != candidate["operations"]:
+                        continue
+                    # The registry's historical parity audit covers Sifr/Python.
+                    if {candidate_impl, baseline_impl} != {"go", "rust"} and not include_in_apples_to_apples_summary(impls):
                         continue
                     categories.add(category)
                     problem_ids.add(problem_id)
@@ -768,8 +771,11 @@ def render_html_report(
         rows = [row for row in rows if row["impl"] in languages]
     if not rows:
         raise SystemExit("no benchmark results found; run `python3 benchmarks/bench.py run` first")
-    candidate_impl = DEFAULT_CANDIDATE_IMPL
-    baseline_impl = DEFAULT_BASELINE_IMPL
+    available_impls = sorted_impls({row["impl"]: row for row in rows})
+    if set(available_impls) == {"rust", "go"}:
+        candidate_impl, baseline_impl = "go", "rust"
+    else:
+        candidate_impl, baseline_impl = DEFAULT_CANDIDATE_IMPL, DEFAULT_BASELINE_IMPL
     impl_pair = (baseline_impl, candidate_impl)
     stats = report_stats(rows, candidate_impl, baseline_impl)
     grouped = grouped_report_rows(rows)
@@ -800,7 +806,7 @@ def render_html_report(
                     <div class="problem-actions">
                       {metadata_badges(spec)}
                       <span class="speed-chip runtime-comparison {tier}" title="{runtime_tier_title(tier, candidate_impl, baseline_impl)}">{format_runtime_advantage(summary["median_speedup"], candidate_impl)}</span>
-                      {memory_delta_badge(summary["median_memory_delta"])}
+                      {memory_delta_badge(summary["median_memory_delta"], candidate_impl, baseline_impl)}
                     </div>
                   </summary>
                   <div class="problem-body">
@@ -836,7 +842,7 @@ def render_html_report(
                 </div>
                 <div class="category-actions">
                   <span class="speed-chip runtime-comparison {category_tier}" title="{runtime_tier_title(category_tier, candidate_impl, baseline_impl)}">{format_runtime_advantage(category_metrics["median_speedup"], candidate_impl)}</span>
-                  {memory_delta_badge(category_metrics["median_memory_delta"])}
+                  {memory_delta_badge(category_metrics["median_memory_delta"], candidate_impl, baseline_impl)}
                   <strong>{len(problems)} problem{'s' if len(problems) != 1 else ''}</strong>
                 </div>
               </summary>
@@ -853,12 +859,11 @@ def render_html_report(
         for key, value in environment.items()
         if key != "problems"
     )
-    available_impls = sorted_impls({row["impl"]: row for row in rows})
     legend_entries = "".join(
         f'<span><b style="background: {IMPL_COLORS.get(impl, "#475467")}"></b>{impl_label(impl)}</span>'
         for impl in available_impls
     )
-    payload = json.dumps(json_safe({"rows": rows, "environment": environment}), indent=2).replace("</", "<\\/")
+    payload = json.dumps(json_safe({"rows": rows, "environment": environment, "candidate": candidate_impl, "baseline": baseline_impl}), indent=2).replace("</", "<\\/")
     html = f"""<!doctype html>
 <html lang="en">
 <head>
@@ -906,7 +911,7 @@ def render_html_report(
     .metadata-row {{ display: flex; gap: 7px; flex-wrap: wrap; align-items: center; }}
     .value-bars {{ display: grid; gap: 4px; }} .value-row {{ display: grid; grid-template-columns: 48px minmax(120px, 1fr) minmax(78px, auto); align-items: center; gap: 8px; font-size: 12px; }}
     .value-row span {{ color: var(--muted); font-weight: 700; text-align: right; }} .value-row strong {{ color: var(--ink); font-variant-numeric: tabular-nums; text-align: right; }} .value-row i {{ height: 8px; background: #e8edf4; border-radius: 999px; overflow: hidden; }} .value-row b {{ display: block; height: 100%; border-radius: inherit; }}
-    .value-row.python b {{ background: var(--blue); }} .value-row.sifr b {{ background: var(--teal); }} .value-row.rust b {{ background: var(--rust); }} .value-row.nodejs b {{ background: var(--green); }}
+    .value-row.python b {{ background: var(--blue); }} .value-row.sifr b {{ background: var(--teal); }} .value-row.go b {{ background: #0087a5; }} .value-row.rust b {{ background: var(--rust); }} .value-row.nodejs b {{ background: var(--green); }}
     .problem-grid {{ display: grid; gap: 12px; padding: 16px 22px; }} .problem-card {{ background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }} .problem-card[hidden] {{ display: none; }}
     .problem-card > summary::-webkit-details-marker {{ display: none; }} .problem-card[open] {{ box-shadow: 0 10px 28px rgba(20, 26, 39, .06); }} .problem-body {{ border-top: 1px solid var(--line); }}
     .problem-heading {{ list-style: none; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 18px; }}
@@ -968,8 +973,8 @@ def render_html_report(
     <section class="hero">
       <div>
         <p class="eyebrow">Sifr Benchmark Report</p>
-        <h1 id="hero-title">Runtime: {format_runtime_advantage(stats["median_speedup"])} · Memory: {format_memory_advantage(stats["median_memory_delta"])}</h1>
-        <p id="hero-copy">Hyperfine results for selected implementations. Summary speedup metrics default to Sifr/Python apples-to-apples continuity; use the comparison controls to choose any measured language pair.</p>
+        <h1 id="hero-title">Runtime: {format_runtime_advantage(stats["median_speedup"], candidate_impl)} · Memory: {format_memory_advantage(stats["median_memory_delta"], candidate_impl=candidate_impl)}</h1>
+        <p id="hero-copy">Compare measured runtimes and peak memory by problem and input size.</p>
         <div class="legend">
           {legend_entries}
           <span><span class="variance-dot stable"></span>stable</span>
@@ -979,9 +984,9 @@ def render_html_report(
       <div class="stats">
         <div class="stat"><span>Problems</span><strong>{stats["problems"]}</strong></div>
         <div class="stat"><span>Categories</span><strong>{stats["categories"]}</strong></div>
-        <div class="stat"><span>Median Runtime</span><strong id="stat-median-runtime" class="{speedup_tier(stats['median_speedup'])}">{format_runtime_advantage(stats["median_speedup"])}</strong></div>
-        <div class="stat"><span>Median Peak RSS</span><strong id="stat-median-memory" class="{delta_tier(stats['median_memory_delta'])}">{format_memory_advantage(stats["median_memory_delta"])}</strong></div>
-        <div class="stat"><span>Mean Runtime</span><strong id="stat-mean-runtime" class="{speedup_tier(stats['average_speedup'])}">{format_runtime_advantage(stats["average_speedup"])}</strong></div>
+        <div class="stat"><span>Median Runtime</span><strong id="stat-median-runtime" class="{speedup_tier(stats['median_speedup'])}">{format_runtime_advantage(stats["median_speedup"], candidate_impl)}</strong></div>
+        <div class="stat"><span>Median Peak RSS</span><strong id="stat-median-memory" class="{delta_tier(stats['median_memory_delta'])}">{format_memory_advantage(stats["median_memory_delta"], candidate_impl=candidate_impl)}</strong></div>
+        <div class="stat"><span>Mean Runtime</span><strong id="stat-mean-runtime" class="{speedup_tier(stats['average_speedup'])}">{format_runtime_advantage(stats["average_speedup"], candidate_impl)}</strong></div>
         <div class="stat"><span>Reliable Comparisons</span><strong id="stat-reliable">{stats["stable_pairs"]}/{stats["comparisons"]}</strong></div>
       </div>
     </section>
@@ -1009,7 +1014,7 @@ def render_html_report(
     <section class="meta-panel">
       <p class="eyebrow">Run Environment</p>
       <div class="meta-grid">{env_rows}</div>
-      <p class="footnote">Speedup is computed only when Python and Sifr operation counts match. Throughput is problem-specific because each problem has its own operation shape. Runtime values come from hyperfine; memory values come from separate /usr/bin/time RSS samples and should be treated as process-level memory, not language heap allocation.</p>
+      <p class="footnote">Speedup compares mean runtimes for matching operation counts. Hyperfine measures the full process, including startup and fixture handling. Separate time runs measure peak resident memory. A stable pair has a coefficient of variation at or below 10% in both languages. Status and parity badges describe the historical Sifr audit.</p>
     </section>
     <footer>Generated {escape(generated_at)} from benchmark JSON exports in <code>benchmarks/results/.raw</code>.</footer>
   </main>

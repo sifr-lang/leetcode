@@ -30,6 +30,7 @@ class ProblemSpec:
     source_sifr: Path
     source_js: Path
     source_rs: Path
+    source_go: Path
     runner: dict[str, Any]
     fixture_stem: str
     sizes: tuple[int, ...]
@@ -72,6 +73,7 @@ def load_problem_specs() -> dict[str, ProblemSpec]:
                 source_sifr=source_sifr,
                 source_js=root_path(item.get("source_js", f"src/{item['id']}.js")),
                 source_rs=root_path(item.get("source_rs", f"src/{item['id']}.rs")),
+                source_go=root_path(item.get("source_go", f"src/{item['id']}.go")),
                 runner=runner_with_inferred_copy_args(item["runner"], source_py, source_sifr, item["function"]),
                 fixture_stem=item["fixture_stem"],
                 sizes=tuple(int(size) for size in item["sizes"]),

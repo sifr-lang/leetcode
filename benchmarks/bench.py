@@ -19,6 +19,7 @@ from typing import Any
 import report
 from harnesses import generic as harness
 from harnesses import nodejs as nodejs_harness
+from harnesses import go as go_harness
 from harnesses import rust as rust_harness
 from specs import (
     BIN_DIR,
@@ -40,7 +41,7 @@ sys.dont_write_bytecode = True
 
 BENCH_ROOT = Path(__file__).resolve().parent
 PROBLEMS = load_problem_specs()
-DEFAULT_LANGUAGES = ("python", "sifr", "nodejs", "rust")
+DEFAULT_LANGUAGES = ("python", "sifr", "nodejs", "rust", "go")
 LANGUAGE_CHOICES = DEFAULT_LANGUAGES
 
 @contextlib.contextmanager
@@ -159,6 +160,15 @@ def build_rust_runner(spec: ProblemSpec) -> Path:
     print(f"built rust {spec.problem_id} in {elapsed:.2f}s: {binary}")
     return binary
 
+def build_go_runner(spec: ProblemSpec) -> Path:
+    output_dir = BIN_DIR / "go"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    binary = output_dir / f"{spec.problem_id}_go"
+    sources = go_harness.render_runner(spec, GENERATED_DIR / "go" / spec.problem_id)
+    subprocess.run(["go", "build", "-o", binary, *sources], cwd=BENCH_ROOT, check=True)
+    print(f"built go {spec.problem_id}: {binary}")
+    return binary
+
 def default_sifr_binary(output_dir: Path) -> Path:
     return output_dir / "sifr_output" / "target" / "release" / "sifr_output"
 
@@ -214,6 +224,7 @@ def run_correctness(
     binary: Path | None,
     nodejs_runner: Path | None,
     rust_binary: Path | None,
+    go_binary: Path | None,
 ) -> None:
     for size in spec.sizes:
         fixture_path, expected_path = fixture_paths(spec, size)
@@ -233,11 +244,14 @@ def run_correctness(
             if nodejs_runner is None:
                 raise RuntimeError("Node.js runner is required for Node.js correctness")
             run_nodejs(nodejs_runner, fixture_path, expected_path, loops)
-        if "rust" in languages:
-            if rust_binary is None:
-                raise RuntimeError("Rust binary is required for Rust correctness")
+        outputs = {}
+        for name, executable in (("rust", rust_binary), ("go", go_binary)):
+            if name not in languages:
+                continue
+            if executable is None:
+                raise RuntimeError(f"{name} binary is required for correctness")
             result = subprocess.run(
-                [str(rust_binary), str(fixture_path), str(expected_path), str(loops)],
+                [str(executable), str(fixture_path), str(expected_path), str(loops)],
                 cwd=REPO_ROOT,
                 text=True,
                 capture_output=True,
@@ -246,7 +260,10 @@ def run_correctness(
                 sys.stderr.write(result.stdout)
                 sys.stderr.write(result.stderr)
                 raise SystemExit(result.returncode)
-            print(result.stdout.strip())
+            outputs[name] = result.stdout.strip()
+            print(outputs[name])
+        if len(set(outputs.values())) > 1:
+            raise RuntimeError(f"{spec.problem_id} size {size} checksum mismatch: {outputs}")
     print(f"correctness passed: {spec.problem_id}")
 
 def hyperfine_command(
@@ -257,6 +274,7 @@ def hyperfine_command(
     binary: Path | None,
     nodejs_runner: Path | None,
     rust_binary: Path | None,
+    go_binary: Path | None,
     runs: int,
     warmup: int,
     result_path: Path | None = None,
@@ -268,6 +286,7 @@ def hyperfine_command(
     markdown_path = markdown_path or hyperfine_markdown_path(spec, size)
     cmd = [
         "hyperfine",
+        "--shell=none",
         "--warmup",
         str(warmup),
         "--runs",
@@ -284,6 +303,7 @@ def hyperfine_command(
         binary=binary,
         nodejs_runner=nodejs_runner,
         rust_binary=rust_binary,
+        go_binary=go_binary,
     ).items():
         cmd.extend(["--command-name", f"{language}:{spec.problem_id}:{size}", shlex_join(command)])
     return cmd
@@ -302,6 +322,7 @@ def benchmark_commands(
     binary: Path | None,
     nodejs_runner: Path | None,
     rust_binary: Path | None,
+    go_binary: Path | None,
 ) -> dict[str, list[str]]:
     fixture_path, expected_path = fixture_paths(spec, size)
     loops = spec.loops_by_size[size]
@@ -328,6 +349,10 @@ def benchmark_commands(
         if rust_binary is None:
             raise RuntimeError("Rust binary is required for Rust benchmark command")
         commands["rust"] = [str(rust_binary), str(fixture_path), str(expected_path), str(loops)]
+    if "go" in languages:
+        if go_binary is None:
+            raise RuntimeError("Go binary is required for Go benchmark command")
+        commands["go"] = [str(go_binary), str(fixture_path), str(expected_path), str(loops)]
     return commands
 
 def shlex_join(parts: list[str]) -> str:
@@ -372,25 +397,13 @@ def parse_peak_footprint(stderr: str) -> int | None:
     return int(match.group(1)) if match else None
 
 def measure_command_memory(command: list[str]) -> dict[str, int | None]:
-    time_binary = "/usr/bin/time"
-    if not Path(time_binary).exists():
-        raise RuntimeError(f"{time_binary} is required for memory measurement")
-    result = subprocess.run([time_binary, "-l", *command], cwd=REPO_ROOT, text=True, capture_output=True)
-    if result.returncode == 0:
-        return parse_time_memory(result.stderr)
-    if "illegal option" not in result.stderr:
-        sys.stderr.write(result.stdout)
-        sys.stderr.write(result.stderr)
-        raise SystemExit(result.returncode)
-
-    linux_result = subprocess.run([time_binary, "-v", *command], cwd=REPO_ROOT, text=True, capture_output=True)
-    if linux_result.returncode != 0:
-        sys.stderr.write(result.stdout)
-        sys.stderr.write(result.stderr)
-        sys.stderr.write(linux_result.stdout)
-        sys.stderr.write(linux_result.stderr)
-        raise SystemExit(linux_result.returncode)
-    return parse_time_memory(linux_result.stderr)
+    time_binary = shutil.which("time")
+    if not time_binary:
+        raise RuntimeError("GNU or BSD time is required for memory measurement")
+    flag = "-v" if sys.platform.startswith("linux") else "-l"
+    result = subprocess.run([time_binary, flag, *command], cwd=REPO_ROOT, text=True,
+                            capture_output=True, check=True)
+    return parse_time_memory(result.stderr)
 
 def run_memory_measurements(
     spec: ProblemSpec,
@@ -400,6 +413,7 @@ def run_memory_measurements(
     binary: Path | None,
     nodejs_runner: Path | None,
     rust_binary: Path | None,
+    go_binary: Path | None,
     runs: int,
 ) -> None:
     RAW_RESULTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -413,6 +427,7 @@ def run_memory_measurements(
         binary=binary,
         nodejs_runner=nodejs_runner,
         rust_binary=rust_binary,
+        go_binary=go_binary,
     ).items():
         rss_values = []
         footprint_values = []
@@ -443,7 +458,7 @@ def run_memory_measurements(
                 "problem": spec.problem_id,
                 "size": size,
                 "runs": runs,
-                "source": "/usr/bin/time",
+                "source": shutil.which("time"),
                 "measurements": merge_measurements(existing_measurements, measurements),
             },
             indent=2,
@@ -459,6 +474,7 @@ def run_hyperfine(
     binary: Path | None,
     nodejs_runner: Path | None,
     rust_binary: Path | None,
+    go_binary: Path | None,
     runs: int,
     warmup: int,
 ) -> None:
@@ -474,6 +490,7 @@ def run_hyperfine(
         binary=binary,
         nodejs_runner=nodejs_runner,
         rust_binary=rust_binary,
+        go_binary=go_binary,
         runs=runs,
         warmup=warmup,
         result_path=temp_result_path,
@@ -504,7 +521,7 @@ def collect_environment() -> dict[str, Any]:
             capture_output=True,
             timeout=30,
         ).stdout.strip()
-    except subprocess.SubprocessError:
+    except (OSError, subprocess.SubprocessError):
         sifr_version = "unknown"
     try:
         node_version = subprocess.run(
@@ -514,7 +531,7 @@ def collect_environment() -> dict[str, Any]:
             capture_output=True,
             timeout=30,
         ).stdout.strip()
-    except (SystemExit, subprocess.SubprocessError):
+    except (SystemExit, OSError, subprocess.SubprocessError):
         node_version = "unknown"
     try:
         rust_version = subprocess.run(
@@ -524,12 +541,17 @@ def collect_environment() -> dict[str, Any]:
             capture_output=True,
             timeout=30,
         ).stdout.strip()
-    except subprocess.SubprocessError:
+    except (OSError, subprocess.SubprocessError):
         rust_version = "unknown"
+    try:
+        go_version = subprocess.check_output(["go", "version"], text=True, timeout=30).strip()
+    except (OSError, subprocess.SubprocessError):
+        go_version = "unknown"
     return {
         "python": sys.version.split()[0],
         "nodejs": node_version,
         "rust": rust_version,
+        "go": go_version,
         "platform": platform.platform(),
         "machine": platform.machine(),
         "processor": platform.processor(),
@@ -544,6 +566,7 @@ def collect_environment() -> dict[str, Any]:
                 "source_sifr": str(spec.source_sifr),
                 "source_js": str(spec.source_js),
                 "source_rs": str(spec.source_rs),
+                "source_go": str(spec.source_go),
                 "runner": spec.runner,
                 "fixture_stem": spec.fixture_stem,
                 "sizes": list(spec.sizes),
@@ -586,12 +609,15 @@ def command_build(args: argparse.Namespace) -> None:
                 print(f"rendered {spec.problem_id}: {runner}")
             if "rust" in languages:
                 build_rust_runner(spec)
+            if "go" in languages:
+                build_go_runner(spec)
 
 def command_run(args: argparse.Namespace) -> None:
     with benchmark_lock():
-        ensure_hyperfine()
         languages = selected_languages(args)
-        write_environment()
+        if not args.check_only:
+            ensure_hyperfine()
+            write_environment()
         ensure_fixtures(args.problem)
         for spec in selected_specs(args.problem):
             if not spec.sizes:
@@ -600,13 +626,17 @@ def command_run(args: argparse.Namespace) -> None:
             binary = build_sifr_runner(spec) if "sifr" in languages else None
             nodejs_runner = render_nodejs_runner(spec) if "nodejs" in languages else None
             rust_binary = build_rust_runner(spec) if "rust" in languages else None
+            go_binary = build_go_runner(spec) if "go" in languages else None
             run_correctness(
                 spec,
                 languages=languages,
                 binary=binary,
                 nodejs_runner=nodejs_runner,
                 rust_binary=rust_binary,
+                go_binary=go_binary,
             )
+            if args.check_only:
+                continue
             for size in spec.sizes:
                 run_hyperfine(
                     spec,
@@ -615,6 +645,7 @@ def command_run(args: argparse.Namespace) -> None:
                     binary=binary,
                     nodejs_runner=nodejs_runner,
                     rust_binary=rust_binary,
+                    go_binary=go_binary,
                     runs=args.runs,
                     warmup=args.warmup,
                 )
@@ -625,9 +656,11 @@ def command_run(args: argparse.Namespace) -> None:
                     binary=binary,
                     nodejs_runner=nodejs_runner,
                     rust_binary=rust_binary,
+                    go_binary=go_binary,
                     runs=args.memory_runs,
                 )
-        print_summary(args.problem)
+        if not args.check_only:
+            print_summary(args.problem)
 
 def command_memory(args: argparse.Namespace) -> None:
     with benchmark_lock():
@@ -641,6 +674,7 @@ def command_memory(args: argparse.Namespace) -> None:
             binary = build_sifr_runner(spec) if "sifr" in languages else None
             nodejs_runner = render_nodejs_runner(spec) if "nodejs" in languages else None
             rust_binary = build_rust_runner(spec) if "rust" in languages else None
+            go_binary = build_go_runner(spec) if "go" in languages else None
             for size in spec.sizes:
                 run_memory_measurements(
                     spec,
@@ -649,6 +683,7 @@ def command_memory(args: argparse.Namespace) -> None:
                     binary=binary,
                     nodejs_runner=nodejs_runner,
                     rust_binary=rust_binary,
+                    go_binary=go_binary,
                     runs=args.memory_runs,
                 )
         print_summary(args.problem)
@@ -683,7 +718,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--language",
         action="append",
         choices=LANGUAGE_CHOICES,
-        help="language to prepare; repeatable (default: python, sifr, nodejs, rust)",
+        help="language to prepare; repeatable (default: python, sifr, nodejs, rust, go)",
     )
     build.set_defaults(func=command_build)
 
@@ -693,8 +728,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--language",
         action="append",
         choices=LANGUAGE_CHOICES,
-        help="language to benchmark; repeatable (default: python, sifr, nodejs, rust)",
+        help="language to benchmark; repeatable (default: python, sifr, nodejs, rust, go)",
     )
+    run.add_argument("--check-only", action="store_true", help="build and verify fixtures without timing")
     run.add_argument("--runs", type=int, default=20, help="hyperfine measured runs")
     run.add_argument("--warmup", type=int, default=3, help="hyperfine warmup runs")
     run.add_argument("--memory-runs", type=int, default=3, help="RSS measurement runs with /usr/bin/time")
@@ -706,7 +742,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--language",
         action="append",
         choices=LANGUAGE_CHOICES,
-        help="language to measure; repeatable (default: python, sifr, nodejs, rust)",
+        help="language to measure; repeatable (default: python, sifr, nodejs, rust, go)",
     )
     memory.add_argument("--memory-runs", type=int, default=3, help="RSS measurement runs with /usr/bin/time")
     memory.set_defaults(func=command_memory)

@@ -3,8 +3,22 @@
 This repository contains LeetCode-style Sifr fixtures used to audit algorithmic
 compatibility and compare Sifr behavior against paired Python references.
 
-Fixtures live under `src/`. Each problem usually has a `.sifr` fixture and a
-paired `.py` reference with the same stem.
+Fixtures live under `src/`. Each registered problem has Sifr, Python,
+JavaScript, Rust, and Go implementations with the same filename stem.
+
+## Go and Rust
+
+Use Go 1.27.5 and a Rust compiler supporting edition 2024. To check the
+solutions against the shared fixtures, run this from the repository root.
+
+```bash
+python3 benchmarks/bench.py run --language rust --language go --check-only
+```
+
+Each Go file is an independent LeetCode solution. Names such as `Constructor`
+and `search` recur across problems. The [benchmark harness](benchmarks/README.md)
+builds one file at a time with the required node types and entrypoint.
+
 
 ## Use With `sifr-lang/sifr`
 
