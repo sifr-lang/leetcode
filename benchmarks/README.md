@@ -4,6 +4,8 @@ This directory contains cross-language benchmarks for the LeetCode audit corpus.
 
 ## Compare Rust and Go
 
+See the [measured comparison](rust-vs-go.md) and [per-case results](rust-vs-go.csv).
+
 The registry covers 394 problems and 1,178 problem/size pairs. Each runner
 checks the same expected output before repeating the solution with the
 registered loop count. Go follows the Rust algorithm where existing

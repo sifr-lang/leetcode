@@ -18,7 +18,7 @@ python3 benchmarks/bench.py run --language rust --language go --check-only
 Each Go file is an independent LeetCode solution. Names such as `Constructor`
 and `search` recur across problems. The [benchmark harness](benchmarks/README.md)
 builds one file at a time with the required node types and entrypoint.
-
+See the [Rust and Go results](benchmarks/rust-vs-go.md) for timing and memory measurements.
 
 ## Use With `sifr-lang/sifr`
 
